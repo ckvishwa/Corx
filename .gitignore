@@ -10,6 +10,7 @@ benchmarks/utterances_wideband/
 benchmarks/utterances_wideband_s2/
 benchmarks/text_variations/
 benchmarks/*.json
+docker/*_report.json
 models/vosk-model-small-en-us-0.15/
 models/vosk-model-small-en-us-0.15.zip
 models/whisper/

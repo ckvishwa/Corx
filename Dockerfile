@@ -32,5 +32,19 @@ COPY benchmarks/*.py benchmarks/
 COPY tests/ tests/
 COPY docker/*.py docker/
 
+# Blanket thread-count safety net: every compute library here (whisper.cpp/pywhispercpp,
+# ctranslate2/faster-whisper, onnxruntime/Silero+Piper, numpy/scipy's BLAS) defaults its
+# thread pool to the CPU COUNT IT SEES, not the quota it's actually given -- 16 seen vs 2
+# quota'd under --cpus=2, which caused real oversubscription (measured: 25 OS threads for a
+# single decode, see docker/README.md "thread caps"). This env-level cap is the backstop;
+# docker/worker.py additionally passes explicit per-library thread params (n_threads,
+# cpu_threads, intra/inter_op_threads) for the ones that expose them, since not every
+# library reliably honors these env vars alone.
+ENV OMP_NUM_THREADS=1 \
+    MKL_NUM_THREADS=1 \
+    OPENBLAS_NUM_THREADS=1 \
+    NUMEXPR_NUM_THREADS=1 \
+    VECLIB_MAXIMUM_THREADS=1
+
 ENV PYTHONUNBUFFERED=1
 CMD ["sleep", "infinity"]

@@ -59,19 +59,27 @@ STT_ENGINES = {
 DEFAULT_STT_ENGINE = "whisper-base.en+prompt"
 
 
-def build_stt(engine: str, models_dir: Path):
+def build_stt(engine: str, models_dir: Path, threads: Optional[int] = None):
     """Construct the StreamingSTT-contract object for --stt engine (see stt.py's docstring
-    for the accept_frame/force_final/reset contract every engine here must satisfy)."""
+    for the accept_frame/force_final/reset contract every engine here must satisfy).
+
+    threads: override the engine's own default thread count (whisper-family engines default
+    to 2). Vosk has no such param and ignores this. Pass 1 when building pooled instances for
+    a bounded-concurrency worker (docker/worker.py) -- see docker/README.md "thread caps":
+    each instance defaulting to 2 threads, times N concurrent instances, oversubscribes a
+    CPU-quota'd container fast.
+    """
     if engine not in STT_ENGINES:
         raise ValueError(f"unknown --stt engine {engine!r}; choose from {sorted(STT_ENGINES)}")
     if engine == "vosk-small":
         return StreamingSTT(model_path=str(models_dir / "vosk-model-small-en-us-0.15"))
+    kwargs = {} if threads is None else {"threads": threads}
     if engine == "faster-whisper-base.en+prompt":
         from stt_faster_whisper import FasterWhisperSTT
-        return FasterWhisperSTT(model_path="base.en", prompt=WHISPER_MENU_PROMPT)
+        return FasterWhisperSTT(model_path="base.en", prompt=WHISPER_MENU_PROMPT, **kwargs)
     from stt_whisper import WhisperSTT
     ggml = STT_ENGINES[engine]["ggml"]
-    return WhisperSTT(model_path=str(models_dir / "whisper" / ggml), prompt=WHISPER_MENU_PROMPT)
+    return WhisperSTT(model_path=str(models_dir / "whisper" / ggml), prompt=WHISPER_MENU_PROMPT, **kwargs)
 
 
 def is_batch_engine(engine: str) -> bool:

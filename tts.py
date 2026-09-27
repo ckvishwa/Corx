@@ -10,17 +10,47 @@ Usage:
         send_to_caller(chunk)   # chunk is mono 16-bit PCM bytes
 """
 
-from typing import Iterator
+import json
+from typing import Iterator, Optional
 
+import onnxruntime
 from piper import PiperVoice, SynthesisConfig
+from piper.config import PiperConfig
 
 
 class StreamingTTS:
-    def __init__(self, voice_path: str, speaker_id: int = 0):
+    def __init__(self, voice_path: str, speaker_id: int = 0,
+                intra_op_threads: Optional[int] = None, inter_op_threads: Optional[int] = None):
+        """
+        intra_op_threads / inter_op_threads: cap onnxruntime's thread pool for this voice.
+        PiperVoice.load() builds its session with a bare, unconfigured SessionOptions(), so
+        onnxruntime defaults both to the CPU COUNT IT SEES -- 16 in a --cpus=2 container,
+        not the 2 actually budgeted. Leave both None for PiperVoice.load()'s normal behavior
+        (unchanged from before); pass 1/1 when running under a CPU-limited worker pool.
+        """
         # Load once at startup and reuse — repeated model loading is
         # itself a latency cost you don't want inside the turn loop.
-        self._voice = PiperVoice.load(voice_path)
+        if intra_op_threads is not None or inter_op_threads is not None:
+            self._voice = self._load_thread_capped(voice_path, intra_op_threads, inter_op_threads)
+        else:
+            self._voice = PiperVoice.load(voice_path)
         self._config = SynthesisConfig(speaker_id=speaker_id)
+
+    @staticmethod
+    def _load_thread_capped(voice_path: str, intra_op_threads: Optional[int],
+                            inter_op_threads: Optional[int]) -> "PiperVoice":
+        with open(f"{voice_path}.json", "r", encoding="utf-8") as f:
+            config_dict = json.load(f)
+
+        opts = onnxruntime.SessionOptions()
+        if intra_op_threads is not None:
+            opts.intra_op_num_threads = intra_op_threads
+        if inter_op_threads is not None:
+            opts.inter_op_num_threads = inter_op_threads
+
+        session = onnxruntime.InferenceSession(str(voice_path), sess_options=opts,
+                                               providers=["CPUExecutionProvider"])
+        return PiperVoice(config=PiperConfig.from_dict(config_dict), session=session)
 
     def synthesize_stream(self, text: str) -> Iterator[bytes]:
         """
