@@ -80,6 +80,17 @@ def _call_sync(engine: str, models_dir: Path, stream_id: str, order_wav: str, co
         fsm = build_reference_handler()   # cheap, rule-based -- unlike vad/stt/tts, rebuilt per call
         ack_first = orchestrator.is_batch_engine(engine)
 
+        # Which pool slot (OS thread) served this call, and whether it's the first call that
+        # slot has served -- the ack PCM is synthesized once per (tts instance, text) and
+        # cached (orchestrator._synthesize_ack), so the first call on a slot pays a real
+        # synth cost (tens of ms) and every later call on the SAME slot replays cached audio
+        # in microseconds. Both are correct, not a bug -- recorded here so the report can
+        # show them as two different things instead of one misleadingly-blended number.
+        _local.calls_served = getattr(_local, "calls_served", 0) + 1
+        is_first_call_on_slot = _local.calls_served == 1
+        result["thread_id"] = threading.get_ident()
+        result["is_first_call_on_slot"] = is_first_call_on_slot
+
         def load_clip(path: str) -> bytes:
             pcm, _rate = load_recording(path, codec=codec)
             return pcm + bytes(32 * TAIL_SILENCE_MS)

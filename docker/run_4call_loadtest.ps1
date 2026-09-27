@@ -11,15 +11,17 @@
 #
 # Usage:
 #   .\docker\run_4call_loadtest.ps1                      # build, smoke test, run, clean up
+#                                                         # (default engine: faster-whisper-base.en+prompt)
 #   .\docker\run_4call_loadtest.ps1 -SkipBuild            # reuse an already-built image
-#   .\docker\run_4call_loadtest.ps1 -Engine faster-whisper-base.en+prompt -MountHfCache
+#   .\docker\run_4call_loadtest.ps1 -Engine whisper-base.en+prompt   # compare against pywhispercpp
 #   .\docker\run_4call_loadtest.ps1 -NoCleanup            # leave the container up for inspection
 
 param(
-    [string]$Engine = "whisper-base.en+prompt",   # must match orchestrator.STT_ENGINES; keep
-                                                   # this in sync with orchestrator.DEFAULT_STT_ENGINE
+    [string]$Engine = "faster-whisper-base.en+prompt",   # must match orchestrator.STT_ENGINES; keep
+                                                          # this in sync with orchestrator.DEFAULT_STT_ENGINE
     [switch]$SkipBuild,
-    [switch]$MountHfCache,     # needed only for a faster-whisper-* engine (downloads via HF)
+    [switch]$MountHfCache,     # auto-enabled below for a faster-whisper-* engine (downloads via HF);
+                               # pass explicitly only if you need it for some other reason
     [switch]$NoCleanup,
     [string]$ContainerName = "corx-loadtest",
     [string]$ImageTag = "corx:loadtest"
@@ -56,7 +58,7 @@ $volumeArgs = @(
     "-v", "${RepoRoot}\models:/models:ro",
     "-v", "${RepoRoot}\benchmarks\utterances:/audio:ro"
 )
-if ($MountHfCache) {
+if ($MountHfCache -or $Engine.StartsWith("faster-whisper")) {
     $hfCache = "$env:USERPROFILE\.cache\huggingface"
     $volumeArgs += @("-v", "${hfCache}:/root/.cache/huggingface:ro")
 }

@@ -147,6 +147,24 @@ def test_ack_fires_normally_when_no_pending_intent_carried_in():
     assert "first_audio_wait_ms" in rec
 
 
+def test_ack_suppressed_when_previous_turn_left_a_complete_order_awaiting_confirmation():
+    """
+    The dominant remaining mid-order ack pattern after the pending check alone (~37% of all
+    ack fires, was ~41%): a complete order gets read back (fsm.awaiting set), the caller
+    pauses before saying yes/no, VAD splits that pause into two turns. Injecting a second
+    "Okay." between the question the system just asked and the answer the caller is still
+    forming reads as the system talking over them -- suppress it the same way as pending.
+    """
+    stt, tts = FakeSTT(), FakeTTS()
+    fsm = build_reference_handler()
+    fsm.handle("one large cheese pizza")   # complete order -> confirm, sets fsm.awaiting
+    assert fsm.awaiting is not None and fsm.pending is None
+
+    rec = run_turn(frames(5), FakeVAD(), stt, tts, fsm, call_id="t", persist=False, ack_first=True)
+    assert len(tts.synthesized) == 1        # only the real reply, no separate ack call
+    assert "first_audio_wait_ms" not in rec
+
+
 def test_ack_cache_keyed_by_text_so_a_different_ack_text_still_synthesizes():
     stt, tts = FakeSTT(), FakeTTS()
     run_turn(frames(5), FakeVAD(), stt, tts, build_reference_handler(), call_id="t",

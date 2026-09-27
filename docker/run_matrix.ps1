@@ -12,7 +12,7 @@
 
 param(
     [switch]$SkipBuild,
-    [string[]]$Engines = @("whisper-base.en+prompt", "faster-whisper-base.en+prompt"),
+    [string[]]$Engines = @("faster-whisper-base.en+prompt", "whisper-base.en+prompt"),
     [int[]]$Concurrencies = @(1, 2, 4),
     [int]$PoolSize = 2,
     [string]$ContainerName = "corx-matrix",
@@ -89,6 +89,19 @@ foreach ($engine in $Engines) {
         $results = $parsed.results
         $allTtfa = $results | Where-Object { -not $_.error } | ForEach-Object { $_.ttfa_ms } | Where-Object { $_ -ne $null }
         $allTtmr = $results | Where-Object { -not $_.error } | ForEach-Object { $_.ttmr_ms } | Where-Object { $_ -ne $null }
+        # Split TTFA into cold (first-ever ack synth on that pool slot) vs warm (every later
+        # ack on the same slot, cached -- see orchestrator._synthesize_ack). Blending the two
+        # into one p50 makes a real, correct near-zero cache-hit number look like a bug.
+        $coldTtfa = @(); $warmTtfa = @()
+        foreach ($r in ($results | Where-Object { -not $_.error })) {
+            if (-not $r.ttfa_ms -or $r.ttfa_ms.Count -eq 0) { continue }
+            if ($r.is_first_call_on_slot) {
+                $coldTtfa += $r.ttfa_ms[0]
+                if ($r.ttfa_ms.Count -gt 1) { $warmTtfa += $r.ttfa_ms[1..($r.ttfa_ms.Count - 1)] }
+            } else {
+                $warmTtfa += $r.ttfa_ms
+            }
+        }
         $errCount = ($results | Where-Object { $_.error }).Count
         $okCount = ($results | Where-Object { $_.committed_ok }).Count
         $cpuVals = $statsSamples | ForEach-Object { [double](($_ -split '\|')[0].TrimEnd('%')) }
@@ -98,6 +111,8 @@ foreach ($engine in $Engines) {
             engine = $engine; concurrency = $concurrency; pool_size = $PoolSize
             cold_start_s = $parsed.cold_start_s
             ttfa_ms_p50 = Percentile $allTtfa 50; ttfa_ms_p95 = Percentile $allTtfa 95
+            ttfa_cold_ms_p50 = Percentile $coldTtfa 50; ttfa_cold_ms_p95 = Percentile $coldTtfa 95
+            ttfa_warm_ms_p50 = Percentile $warmTtfa 50; ttfa_warm_ms_p95 = Percentile $warmTtfa 95
             ttmr_ms_p50 = Percentile $allTtmr 50; ttmr_ms_p95 = Percentile $allTtmr 95
             cpu_pct_p50 = Percentile $cpuVals 50; cpu_pct_p95 = Percentile $cpuVals 95
             cpu_pct_max = if ($cpuVals) { ($cpuVals | Measure-Object -Maximum).Maximum } else { $null }
@@ -108,7 +123,9 @@ foreach ($engine in $Engines) {
         }
         $cells += [PSCustomObject]$cell
 
-        Write-Host ("cold_start=$($cell.cold_start_s)s  TTFA p50/p95=$($cell.ttfa_ms_p50)/$($cell.ttfa_ms_p95)ms  " +
+        Write-Host ("cold_start=$($cell.cold_start_s)s  TTFA(all) p50/p95=$($cell.ttfa_ms_p50)/$($cell.ttfa_ms_p95)ms " +
+            "[cold-synth p50/p95=$($cell.ttfa_cold_ms_p50)/$($cell.ttfa_cold_ms_p95)ms, " +
+            "cache-hit p50/p95=$($cell.ttfa_warm_ms_p50)/$($cell.ttfa_warm_ms_p95)ms]  " +
             "TTMR p50/p95=$($cell.ttmr_ms_p50)/$($cell.ttmr_ms_p95)ms  CPU p50/max=$($cell.cpu_pct_p50)/$($cell.cpu_pct_max)%  " +
             "peak_mem=$($cell.peak_mem)  errors=$($cell.errors)/$($cell.n_calls)  committed_ok=$($cell.committed_ok)/$($cell.n_calls)")
     }

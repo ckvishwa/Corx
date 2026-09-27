@@ -9,8 +9,9 @@ onnxruntime==1.29.0
 soundfile==0.14.0
 numpy==2.5.3
 
-# Whisper family (Phase 1 STT candidates; not yet added to requirements.txt because that
-# floor-only file predates this evaluation -- see README/session notes before changing it).
+# Whisper family. faster-whisper is now the default --stt engine (see
+# orchestrator.DEFAULT_STT_ENGINE and requirements.txt); pywhispercpp stays installed and
+# selectable for comparison.
 pywhispercpp==1.5.1
 faster-whisper==1.2.1
 ctranslate2==4.8.2

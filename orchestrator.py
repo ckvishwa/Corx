@@ -37,8 +37,14 @@ DEFAULT_RUNS = 3
 # STT engine selection (--stt). Added for Phase 1: the Phase 0 bake-off
 # (benchmarks/phase0_stt_bakeoff.py; see benchmarks/phase0_results.json and
 # _results_s2.json) cleared both speakers' 0.20 degraded-WER bar comfortably
-# with whisper base.en+prompt, only just touched it with tiny.en -- so
-# base.en+prompt is the default, not the faster tiny.en.
+# with whisper base.en+prompt, only just touched it with tiny.en.
+#
+# faster-whisper-base.en+prompt (CTranslate2) became the default after this: same accuracy
+# ballpark as pywhispercpp's base.en (both clear the WER bar; faster-whisper measurably lower
+# on the 50-phrase benchmark, 26-27/40 vs 21-22/40 committed correctly) AND ~2x faster
+# meaningful-response at every tested concurrency level (1/2/4 -- see docker/README.md /
+# session notes for the full matrix). pywhispercpp stays installed and selectable via --stt
+# for comparison; it is not being dropped, just no longer the default.
 # ---------------------------------------------------------------------
 WHISPER_MENU_PROMPT = ("Pizza order. Sizes: small, medium, large. Pizzas: pepperoni, cheese, sausage, "
                        "supreme, veggie, hawaiian. Toppings: extra onions, mushrooms, green peppers, "
@@ -56,7 +62,7 @@ STT_ENGINES = {
     # to compare the two now that the whisper family, not Vosk, is the chosen direction.
     "faster-whisper-base.en+prompt": {"batch": True, "ggml": None},
 }
-DEFAULT_STT_ENGINE = "whisper-base.en+prompt"
+DEFAULT_STT_ENGINE = "faster-whisper-base.en+prompt"
 
 
 def build_stt(engine: str, models_dir: Path, threads: Optional[int] = None):
@@ -284,18 +290,32 @@ def run_turn(frames: Iterator[bytes], vad: StreamingVAD, stt: StreamingSTT, tts:
     "tts_first_chunk" (time-to-meaningful-response, the real read-back/clarify/etc. reply) --
     report the two separately, never collapsed into one "latency" number.
 
-    Suppressed (even when ack_first=True) if fsm.pending is already set walking into this turn --
-    that means the PREVIOUS turn ended with an incomplete/held intent (a missing slot), so this
-    turn is very likely the caller continuing the same thought after a pause, not starting a new
-    one. A cheery "Okay." between "large..." and "...actually medium pepperoni" reads as the
-    system interrupting mid-sentence. Only catches turn 2+ of a split order -- turn 1 always acks,
-    since nothing yet shows it's part of a longer order (~41% of ack fires were mid-order before
-    this; see benchmarks notes for the measurement).
+    Suppressed (even when ack_first=True) if fsm.pending OR fsm.awaiting is already set walking
+    into this turn -- both mean the PREVIOUS turn left something open that this turn is very
+    likely continuing, not starting fresh:
+      pending  - an incomplete/held intent (a missing slot); the caller is probably finishing
+                 the same thought after a pause ("large..." "...actually medium pepperoni").
+      awaiting - a complete order was just read back and the system is waiting on yes/no; a
+                 caller who pauses before answering (VAD splits it into two turns) does NOT
+                 need a second "Okay." injected between the question they were just asked and
+                 the answer they're still forming.
+    Only catches turn 2+ of a split order -- turn 1 always acks, since nothing yet shows it's
+    part of a longer order. Measured mid-order ack rate: ~41% before the pending check alone,
+    ~37% after it (pending suppression catches incomplete-intent splits but not read-back-
+    pause splits, which turned out to be the larger remaining share -- see session notes).
+    Adding the awaiting check trades away the "Okay." a caller would otherwise hear while
+    still thinking about their yes/no answer for the small chance they hear nothing at all in
+    that same pause (a mid-sentence hesitation "before" the actual reply). Not verified to
+    reduce the rate to zero -- a caller can still pause mid-item before either state is set
+    (e.g. between two items in one long confirmed multi-item statement); the delay-then-cancel
+    alternative (hold the ack ~150ms, cancel if speech resumes) would catch that case too but
+    needs cross-turn audio buffering this architecture doesn't have yet -- bigger change, not
+    done here.
     """
     turn = TurnTimer(call_id=call_id, store_id=store_id)
     vad.reset()
     stt.reset()
-    ack_first_effective = ack_first and fsm.pending is None
+    ack_first_effective = ack_first and fsm.pending is None and fsm.awaiting is None
 
     def emit_ack() -> None:
         for _chunk in _synthesize_ack(tts, ack_text):

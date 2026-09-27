@@ -1,5 +1,17 @@
-# Streaming STT (CPU-native, genuinely incremental)
+# Streaming STT (CPU-native, genuinely incremental) -- comparison baseline, not the default
+# (see orchestrator.DEFAULT_STT_ENGINE); kept installed and selectable via --stt.
 vosk>=0.3.45
+
+# Default STT engine: faster-whisper (CTranslate2), base.en, int8. Batch, not streaming --
+# see orchestrator.py's ack-first turn-taking, which exists specifically to cover this
+# engine's decode latency. Chosen over pywhispercpp/whisper.cpp after the Phase 0/1
+# bake-off and the concurrency matrix: same accuracy ballpark (both clear the 0.20 WER
+# bar), faster-whisper measurably higher on the 50-phrase benchmark (26-27/40 vs 21-22/40
+# committed correctly) and ~2x faster meaningful-response at every tested concurrency
+# level. pywhispercpp kept installed and selectable via --stt for comparison.
+faster-whisper>=1.2.1
+ctranslate2>=4.8.2
+pywhispercpp>=1.5.1
 
 # Streaming TTS (CPU-native, already your production choice)
 piper-tts>=1.2.0
