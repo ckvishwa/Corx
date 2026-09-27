@@ -1,167 +1,189 @@
 """
-Corx <-> Lakewood integration demo: Corx supplies audio capture, endpointing,
-transcription, and spoken playback; Lakewood owns the cart, pricing,
-clarification, and confirmation (lakewood.chat.PersistentChat + RuleBasedInterpreter).
+Corx <-> Lakewood integration: Corx supplies VAD + STT + TTS (real
+components: vad.StreamingVAD, orchestrator.build_stt()'s default
+faster-whisper base.en/int8, tts.StreamingTTS/Piper); Lakewood alone owns
+the cart, pricing, corrections, and confirmation
+(lakewood.chat.PersistentChat + RuleBasedInterpreter). Corx's own pizza
+parser/FSM (fsm.py/reference_fsm.py) is NEVER used here — see
+integration/voice_bridge.py's module docstring for the full seam.
 
-This does NOT reimplement STT/TTS/VAD -- Lakewood already has its own, real,
-faster-whisper + Piper + Silero-VAD implementation (lakewood/voice.py's
-LocalVoiceLoop, SoundDeviceMicrophone), built well before this session. The
-"smallest demo" here is: confirm that implementation is wired for base.en/int8/
-Piper, and drive it through the specified verification sequence.
+Two modes:
+  python -m integration.lakewood_demo            scripted verification —
+      no live microphone (see below); everything else in the pipeline is
+      real: real Corx VAD/STT feed loop, real faster-whisper decode, real
+      Lakewood PersistentChat turn, real Piper synthesis of the reply.
+  python -m integration.lakewood_demo --live      real microphone + real
+      speaker playback, press Enter per turn (see gui.py for the
+      continuously-listening Start/End product build on the same bridge).
 
-For a REAL microphone/headphone run (a human actually speaking), use Lakewood's
-own entry point directly -- see run_live() / the module docstring below for the
-exact command. This script's automated verification path (run_scripted_sequence)
-exists because this agent has no physical microphone: it stands in a caller by
-synthesizing each scripted line with Piper (the SAME TTS voice Lakewood replies
-with) into a WAV, then feeds that WAV through Lakewood's REAL faster-whisper
-transcription, REAL PersistentChat turn processing, and REAL Piper reply
-synthesis -- everything except the live microphone and live human voice is the
-real pipeline, not a stand-in. This is clearly logged as synthetic caller audio,
-never presented as a live-human test.
-
-Usage:
-    python -m integration.lakewood_demo                 # scripted verification
-    python -m integration.lakewood_demo --live           # print the real live-mic command
+SYNTHETIC CALLER AUDIO in the scripted mode: this agent has no physical
+microphone, so each scripted line is synthesized with Corx's own Piper voice
+(resampled 22050Hz -> 16000Hz) and fed through the REAL VAD+STT exactly as
+a live caller's audio would be — clearly logged as synthetic, never claimed
+as a live-human test. `--live` is the real-microphone path.
 """
 from __future__ import annotations
 
 import argparse
-import dataclasses
-import os
 import sys
-import tempfile
+import time
 from pathlib import Path
 
 LAKEWOOD_ROOT = Path(r"D:\Projects\Ai")
 CORX_ROOT = Path(__file__).resolve().parent.parent
 
-# Env vars Lakewood's own providers read (lakewood/stt/faster_whisper_provider.py,
-# lakewood/tts/piper_provider.py) -- set before any lakewood import touches them.
-os.environ.setdefault("LAKEWOOD_STT_PROVIDER", "faster_whisper")
-os.environ.setdefault("LAKEWOOD_STT_MODEL", "base.en")
-os.environ.setdefault("LAKEWOOD_STT_DEVICE", "cpu")
-os.environ.setdefault("LAKEWOOD_STT_COMPUTE_TYPE", "int8")
-os.environ.setdefault("LAKEWOOD_TTS_PROVIDER", "piper")
-os.environ.setdefault("LAKEWOOD_PIPER_MODEL", str(LAKEWOOD_ROOT / "piper-voices" / "en_US-lessac-medium.onnx"))
-os.environ.setdefault("PRINTER_DRY_RUN", "1")   # no real kitchen dispatch -- Lakewood's own default too
+# Env vars a couple of Lakewood modules still read directly (config.py,
+# printer defaults) -- harmless here since Lakewood's own STT/TTS providers
+# are never imported by this module (Corx's are used instead).
+import os  # noqa: E402
+os.environ.setdefault("PRINTER_DRY_RUN", "1")
 
 sys.path.insert(0, str(LAKEWOOD_ROOT))
+sys.path.insert(0, str(CORX_ROOT))
+
+from integration.voice_bridge import (  # noqa: E402
+    CorxLakewoodBridge, SAMPLE_RATE, pcm_to_frames, resample_pcm16,
+)
+
+CALLER_TTS_RATE_HINT = 22050  # Piper's native rate; bridge reports the real one
 
 
-class SynthesizedCallerMicrophone:
-    """
-    Stands in for lakewood.voice.SoundDeviceMicrophone's `capture(output_path,
-    seconds) -> float` interface -- same shape LocalVoiceLoop expects, so it
-    drops in without touching LocalVoiceLoop/PersistentChat/the real STT or TTS
-    at all. Each call pops the next scripted line and synthesizes it with Piper
-    (via the SAME TTS provider Lakewood uses for replies) as the "caller's"
-    audio -- there is no live microphone here, and this is never claimed to be
-    live-human audio in the report this script prints.
-    """
-
-    def __init__(self, lines: list[str], tts_for_caller_voice):
-        self._lines = list(lines)
-        self._tts = tts_for_caller_voice
-        self.synthesized_lines: list[str] = []
-
-    def capture(self, output_path: str, seconds: float = 15.0) -> float:
-        if not self._lines:
-            raise RuntimeError("SynthesizedCallerMicrophone: no more scripted lines")
-        line = self._lines.pop(0)
-        self.synthesized_lines.append(line)
-        r = self._tts.synthesize(line, output_path)
-        return r.latency_seconds   # reported as "capture_seconds" -- honestly labeled below, not hidden
+def _speak_headless(bridge: CorxLakewoodBridge, text: str, label: str) -> float:
+    """Synthesize (Corx TTS) and report timing/size, but do not play it —
+    used by the scripted (no-microphone) path to prove the reply really
+    goes through Corx TTS without needing a speaker."""
+    t0 = time.perf_counter()
+    pcm = bridge.synthesize(text)
+    dt = time.perf_counter() - t0
+    seconds = len(pcm) / 2 / bridge.tts_sample_rate
+    print(f"  [Corx TTS, {label}] {seconds:.2f}s audio synthesized in {dt*1000:.0f}ms: {text!r}")
+    return dt
 
 
-def run_scripted_sequence(lines: list[str], call_id: str, label: str):
-    from lakewood.chat import PersistentChat
-    from lakewood.persistence.memory_repository import InMemorySessionRepository
-    from lakewood.config import CONFIG
-    from lakewood.stt.faster_whisper_provider import make_stt_provider
-    from lakewood.tts import make_tts_provider
-    from lakewood.voice import LocalVoiceLoop, report_latency
+def run_scripted_sequence(bridge: CorxLakewoodBridge, lines: list[str], call_id: str, label: str):
+    from lakewood import orders as oe
+    from lakewood.chat import session_snapshot
 
     print(f"\n{'='*90}\n{label}\n{'='*90}")
+    print("SYNTHETIC CALLER AUDIO -- no live microphone in this run (see module docstring). "
+          "Real Corx VAD + faster-whisper base.en/int8 + Piper, real Lakewood PersistentChat.")
 
-    stt = make_stt_provider()
-    tts = make_tts_provider()
-    mic = SynthesizedCallerMicrophone(lines, tts_for_caller_voice=tts)
-    call = PersistentChat.start(InMemorySessionRepository(), CONFIG.inbound_did, call_id, "+10000000000")
-    loop = LocalVoiceLoop(call, stt, tts, mic)
+    call = bridge.start_call(call_id)  # one PersistentChat for this whole sequence
+
+    # T-057: disclosure must be spoken before the FIRST transcription of a
+    # call -- never inferred, never skipped. Corx TTS, same as every reply.
+    _speak_headless(bridge, oe.DISCLOSURE_TEXT, "disclosure")
+    call.mark_disclosure_played()
 
     turns = []
-    for i in range(len(lines)):
-        turn = loop.turn(seconds=15.0)
-        turns.append(turn)
-        print(f"\n-- turn {i+1} --")
-        print(f"  caller (synthesized, not live) said : {mic.synthesized_lines[i]!r}")
-        print(f"  STT transcribed it as                : {turn.transcript!r}")
-        print(f"  Lakewood replied                     : {turn.reply!r}")
-        print(f"  capture(synthesis of caller line)={turn.capture_seconds:.3f}s  "
-              f"stt={turn.stt_seconds:.3f}s  lakewood(app)={turn.app_seconds:.3f}s  "
-              f"tts_first_audio={turn.tts_first_audio_seconds:.3f}s  "
-              f"tts_synth_total={turn.tts_seconds:.3f}s")
-        print(f"  PERCEIVED (speech-end -> first meaningful audio, incl. Lakewood): "
-              f"{turn.perceived_seconds:.3f}s")
+    for i, line in enumerate(lines, start=1):
+        print(f"\n-- turn {i} --")
+        t_capture0 = time.perf_counter()
+        caller_pcm_native = bridge.synthesize(line)  # Corx TTS stands in for the caller's voice
+        caller_pcm_16k = resample_pcm16(caller_pcm_native, bridge.tts_sample_rate, SAMPLE_RATE)
+        capture_s = time.perf_counter() - t_capture0
+        print(f"  caller (synthesized, not live) said : {line!r}")
+
+        t_stt0 = time.perf_counter()
+        transcript = bridge.listen_and_transcribe(pcm_to_frames(caller_pcm_16k))
+        stt_s = time.perf_counter() - t_stt0
+        print(f"  Corx VAD+STT transcribed it as        : {transcript!r}")
+
+        t_app0 = time.perf_counter()
+        result = bridge.process_customer_utterance(call, transcript or "")
+        app_s = time.perf_counter() - t_app0
+        print(f"  Lakewood replied                      : {result.reply!r}")
+        print(f"  calls executed                        : {[c['tool'] for c in result.calls]}")
+
+        tts_s = _speak_headless(bridge, result.reply, "reply")
+        print(f"  capture(synthesis)={capture_s:.3f}s  stt={stt_s:.3f}s  "
+             f"lakewood(app)={app_s:.3f}s  tts={tts_s:.3f}s")
+        turns.append(result)
 
     sess = call.chat.session
-    cart = [sess._describe(l) for l in sess.order.lines]
-    print(f"\nFINAL LAKEWOOD ORDER  state={sess.state}  cart={cart}")
-    try:
-        q = sess.order.quote()
-        print(f"  subtotal=${q['subtotal']}  total=${q['total']}")
-    except Exception as e:
-        print(f"  (quote() not available in this state: {e})")
-
-    print(f"\n{report_latency(turns)}")
+    snap = session_snapshot(sess)
+    print(f"\nFINAL LAKEWOOD ORDER  state={snap['state']}  cart={snap['cart']}")
+    print(f"  subtotal=${snap['subtotal']}  total=${snap['total']}")
     return turns, sess
+
+
+def verify_two_turn_sequence(bridge: CorxLakewoodBridge):
+    """The literal required verification: "A large pepperoni." -> "Add
+    mushrooms." must land in the SAME Lakewood session as one pizza line
+    carrying both toppings."""
+    _turns, sess = run_scripted_sequence(
+        bridge, ["A large pepperoni.", "Add mushrooms."],
+        "DEMO-TWOTURN", "Required verification: one session, one pizza, both toppings")
+    assert len(sess.order.lines) == 1, f"expected 1 line, got {len(sess.order.lines)}"
+    line = sess.order.lines[0]
+    topping_names = {t.name for t in line.toppings}
+    assert topping_names == {"PEPPERONI", "MUSHROOMS"}, f"unexpected toppings: {topping_names}"
+    print("\nVERIFIED: one Lakewood session, one pizza line, both toppings present.")
+
+
+def run_working_flow(bridge: CorxLakewoodBridge):
+    """Full flow demonstrating the T-061 size-correction fix (see
+    lakewood/interpreter.py): add -> correct size -> add -> close -> confirm
+    x2 (T-019/F14 requires the readback answered in a SEPARATE turn) ->
+    commit."""
+    run_scripted_sequence(
+        bridge,
+        ["A large pepperoni.", "Actually, make it medium.", "Add mushrooms.",
+         "That's it.", "Yes, confirm.", "Yes, confirm."],
+        "DEMO-WORKING", "Full working flow incl. size correction (add -> correct size -> "
+        "add -> close -> confirm x2 -> commit)",
+    )
+
+
+def run_live():
+    """Real microphone + real speaker playback, one turn per Enter press.
+    (gui.py builds the continuously-listening Start/End product on the same
+    bridge/audio_io primitives.)"""
+    from integration import audio_io
+    from lakewood import orders as oe
+
+    if not audio_io.microphone_available():
+        print("No microphone detected on this machine -- --live cannot capture real audio here.\n"
+             "Human microphone acceptance is left PENDING (see report). Run the scripted "
+             "verification instead: python -m integration.lakewood_demo")
+        return
+
+    print("Building Corx VAD/STT/TTS + Lakewood session (one-time load)...")
+    bridge = CorxLakewoodBridge()
+    call = bridge.start_call("LIVE-CALL")
+
+    print("Speaking disclosure...")
+    disclosure_pcm = bridge.synthesize(oe.DISCLOSURE_TEXT)
+    audio_io.play_pcm16(disclosure_pcm, bridge.tts_sample_rate)
+    call.mark_disclosure_played()
+
+    print("LAKEWOOD x CORX LIVE VOICE (Enter starts listening; Corx VAD ends the turn "
+         "automatically; type quit to exit)")
+    while input("Press Enter > ").strip().lower() not in {"quit", "exit"}:
+        transcript = bridge.listen_and_transcribe(audio_io.capture_frames(max_seconds=15.0))
+        if not transcript:
+            print("  (no speech heard)")
+            continue
+        print(f"STT > {transcript}")
+        result = bridge.process_customer_utterance(call, transcript)
+        print(f"Assistant > {result.reply}")
+        reply_pcm = bridge.synthesize(result.reply)
+        audio_io.play_pcm16(reply_pcm, bridge.tts_sample_rate)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--live", action="store_true",
-                    help="print the command for a REAL microphone/headphone run instead of "
-                        "the synthesized-caller verification")
+                    help="real microphone + speaker, one turn per Enter press")
     args = ap.parse_args()
 
     if args.live:
-        print("Real live-mic/headphone run (a human actually speaks) -- Lakewood's own\n"
-              "existing local voice loop, unmodified, run from the Ai/ project root:\n\n"
-              "  cd D:\\Projects\\Ai\n"
-              "  set LAKEWOOD_STT_PROVIDER=faster_whisper\n"
-              "  set LAKEWOOD_STT_MODEL=base.en\n"
-              "  set LAKEWOOD_TTS_PROVIDER=piper\n"
-              "  set LAKEWOOD_PIPER_MODEL=piper-voices\\en_US-lessac-medium.onnx\n"
-              "  python -m lakewood.voice\n\n"
-              "Needs `pip install sounddevice` (not installed in this session's env) for real\n"
-              "microphone capture; ffmpeg/ffplay on PATH for playback (already present here).\n"
-              "Press Enter to start each turn; Silero-VAD ends it automatically when you stop\n"
-              "talking. Type 'quit' to exit; it prints report_latency() over all turns at the end.")
+        run_live()
         return
 
-    print("SYNTHETIC CALLER AUDIO -- no live microphone in this run (see module docstring).\n"
-         "faster-whisper base.en/int8 (Corx's chosen default this session) + Piper, via\n"
-         "Lakewood's own existing providers and LocalVoiceLoop -- nothing reimplemented.")
-
-    # The literal user-specified sequence -- reproduces the found gap end to end,
-    # through real audio, not just text (see report: two separate root causes).
-    run_scripted_sequence(
-        ["A large pepperoni.", "Actually, make it medium.", "Yes."],
-        "DEMO-ASSPEC", "Sequence AS SPECIFIED",
-    )
-
-    # The full working flow: add -> close -> confirm (twice, by design -- T-019/F14) ->
-    # commit. Corrects two things the as-specified sequence got wrong for THIS interpreter
-    # (see report): (1) update_item has no rule_based dispatch at all, so no phrasing
-    # corrects a line's size -- an ADD (a real capability) stands in instead; (2) a bare
-    # "yes" never matches _CONFIRM_RE at any state -- it needs an action word ("confirm"/
-    # "place"/"go ahead") paired with it, and Lakewood deliberately requires that pairing
-    # TWICE (once to open the confirmation window, once to actually place it).
-    run_scripted_sequence(
-        ["A large pepperoni.", "Add mushrooms.", "That's it.", "Yes, confirm.", "Yes, confirm."],
-        "DEMO-WORKING", "Full working flow (add -> close -> confirm x2 -> commit)",
-    )
+    bridge = CorxLakewoodBridge()  # one warm load, reused by both sequences below
+    verify_two_turn_sequence(bridge)
+    run_working_flow(bridge)
 
 
 if __name__ == "__main__":
