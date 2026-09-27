@@ -78,6 +78,13 @@ class OrderTurnHandler:
         self.connector_log: List[Span] = []
         self.filler_log: List[Span] = []
         self.closing_log: List[Span] = []
+        # True from the moment any turn in the CURRENT (uncommitted) order had unparsed
+        # words, until that order commits or the call resets. A caller can say a pizza name
+        # the system never manages to attach to any item (STT drops it, or it just doesn't
+        # parse) -- read_back() must surface that instead of reading back a possibly-
+        # incomplete order as if it were confirmed complete. Cleared only on commit/reset, not
+        # on "no": rejecting the read-back doesn't resolve the missing part.
+        self.has_unresolved_spans: bool = False
 
     def handle(self, transcript: str) -> TurnResult:
         if self.awaiting is not None:
@@ -99,6 +106,8 @@ class OrderTurnHandler:
         self.connector_log.extend(intent.connectors)
         self.filler_log.extend(intent.fillers)
         self.closing_log.extend(intent.closings)
+        if intent.unparsed:
+            self.has_unresolved_spans = True
         validation = self.validator.validate(intent)
 
         if not validation.ok:
@@ -120,13 +129,14 @@ class OrderTurnHandler:
         if not decision.allowed:
             return TurnResult("denied", self.responder.denied(intent, decision), intent)
         self.awaiting = intent
-        return TurnResult("confirm", self.responder.read_back(intent), intent)
+        return TurnResult("confirm", self.responder.read_back(intent, self.has_unresolved_spans), intent)
 
     def _commit(self, intent: Intent) -> TurnResult:
         decision = self.authorizer.authorize(intent)  # authoritative check, right before the mutation
         if not decision.allowed:
             return TurnResult("denied", self.responder.denied(intent, decision), intent)
         self.session.commit(intent)
+        self.has_unresolved_spans = False
         return TurnResult("committed", self.responder.committed(intent), intent)
 
     def reset(self) -> None:
@@ -137,3 +147,4 @@ class OrderTurnHandler:
         self.connector_log = []
         self.filler_log = []
         self.closing_log = []
+        self.has_unresolved_spans = False

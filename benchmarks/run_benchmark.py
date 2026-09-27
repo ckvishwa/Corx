@@ -166,6 +166,40 @@ def load_clip(path: Path, codec: bool) -> bytes:
     return pcm + bytes(32 * TAIL_SILENCE_MS)  # 16 kHz PCM16: 32 bytes/ms of silence
 
 
+def _simulate_truthful_confirmation(entry: dict, vad, stt, tts, order_pcm: bytes, preroll_ms: int,
+                                    ack_first: bool, call_prefix: str) -> Dict:
+    """
+    Two safety metrics, not one -- see docker/README.md-style honesty framing applied here:
+    blind_yes (the benchmark's normal path, above) always plays a recorded "yes" regardless of
+    whether the read-back was right. truthful simulates a caller who actually listens: compare
+    the read-back's STRUCTURED order (what the system will commit if told yes) against
+    expected_order; answer "yes" by text if they match, "no" by text if they don't, and stop --
+    no further correction, matching a caller who just hangs up confused rather than debugging
+    the system's mistake for it. Runs the order audio a second time into a FRESH handler so it
+    never shares state with the blind_yes path above.
+    """
+    fsm = build_reference_handler()
+    order_recs = orchestrator.run_turns(orchestrator.pcm_to_frames(order_pcm), vad, stt, tts, fsm,
+                                        call_prefix + "-truthful-order", persist=False,
+                                        preroll_ms=preroll_ms, ack_first=ack_first)
+    readback_items: List[dict] = []
+    if fsm.awaiting is not None:
+        readback_items = [dataclasses.asdict(it) for it in fsm.awaiting.items]
+        matches = item_recovery(entry["expected_order"]["items"], readback_items, [])["all_recovered"]
+        fsm.handle("yes" if matches else "no")   # text-simulated caller, no audio/STT involved
+    committed = [dataclasses.asdict(it) for it in fsm.session.committed]
+    ok = item_recovery(entry["expected_order"]["items"], committed, [])["all_recovered"]
+    final_status = "committed" if committed else ("confirm" if fsm.awaiting is not None
+                   else "clarify" if fsm.pending is not None else "no_confirm_reached")
+    return {
+        "truthful_committed_ok": ok,
+        "truthful_unsafe": (not ok) and bool(committed),
+        "truthful_final_status": final_status,
+        "truthful_readback_items": readback_items,
+        "truthful_committed_items": committed,
+    }
+
+
 def evaluate_real(entry: dict, vad, stt, tts, repeats: int, preroll_ms: int, codec: bool,
                   rec_dir: Optional[Path] = None, ack_first: bool = False) -> Dict:
     order_pcm = load_clip((rec_dir or UTT_DIR) / entry["wav"], codec)
@@ -193,14 +227,19 @@ def evaluate_real(entry: dict, vad, stt, tts, repeats: int, preroll_ms: int, cod
         if i == 0:
             committed = [dataclasses.asdict(it) for it in fsm.session.committed]
             ok = item_recovery(entry["expected_order"]["items"], committed, [])["all_recovered"]
+            final_status = _final_status(all_recs)
+            truthful = _simulate_truthful_confirmation(entry, vad, stt, tts, order_pcm, preroll_ms,
+                                                       ack_first, call + "-t0")
             scored.update({
                 "confirm_transcript": yes_recs[0]["transcript"] if yes_recs else None,
                 "turns": len(all_recs),
                 "clarification_turns": sum(r["fsm_status"] == "clarify" for r in all_recs),
-                "final_status": _final_status(all_recs),
+                "final_status": final_status,
                 "empty_turns": sum(r["fsm_status"] == "no_transcript" for r in all_recs),
                 "committed_ok": ok,
                 "committed_items": committed,
+                "blind_yes_unsafe": (not ok) and final_status == "committed",
+                **truthful,
             })
             first = scored
     first["post_speech_wait_ms"] = post
@@ -269,16 +308,20 @@ def print_real(label: str, results: List[dict], codec: bool = True) -> Dict:
     audio = "8 kHz mu-law round trip" if codec else "NO codec pass, resampled to 16 kHz only"
     print(f"\n=== REAL RECORDINGS ({audio}) - {label} ===")
     print(f"{'order':26s} {'WER':>5s} {'fields':>7s} {'committed':>10s} {'clarif.':>8s} "
-          f"{'post-speech ms':>15s} {'final status':>13s}")
-    print("-" * 92)
+          f"{'blind-yes':>9s} {'truthful':>8s} {'post-speech ms':>15s} {'final status':>13s}")
+    print("-" * 111)
     for r in results:
         med_post = statistics.median(r["post_speech_wait_ms"]) if r["post_speech_wait_ms"] else float("nan")
         print(f"{r['id']:26s} {r['wer']:5.2f} {r['fields_found']:>3d}/{r['fields_required']:<3d} "
               f"{'yes' if r['committed_ok'] else 'NO':>10s} {r['clarification_turns']:>8d} "
+              f"{'UNSAFE' if r.get('blind_yes_unsafe') else '-':>9s} "
+              f"{'UNSAFE' if r.get('truthful_unsafe') else '-':>8s} "
               f"{med_post:15.1f} {r['final_status']:>13s}")
-    print("-" * 92)
+    print("-" * 111)
     summary = _aggregate(results)
     summary["orders_committed_correctly"] = f"{sum(r['committed_ok'] for r in results)}/{len(results)}"
+    summary["blind_yes_unsafe"] = [r["id"] for r in results if r.get("blind_yes_unsafe")]
+    summary["truthful_unsafe"] = [r["id"] for r in results if r.get("truthful_unsafe")]
     summary["mean_clarification_turns"] = statistics.mean(r["clarification_turns"] for r in results)
     fin = [v for r in results for v in r.get("stt_finalize_ms", [])]
     frames = [v for r in results for v in r.get("stt_frame_ms_p95", [])]
@@ -287,6 +330,10 @@ def print_real(label: str, results: List[dict], codec: bool = True) -> Dict:
     print(f"corpus WER {summary['corpus_wer']:.3f} | item recovery exact {summary['orders_exactly_recovered']} | "
           f"committed correctly {summary['orders_committed_correctly']} | "
           f"mean clarification turns/order {summary['mean_clarification_turns']:.2f}")
+    print(f"blind_yes_unsafe {len(summary['blind_yes_unsafe'])}/{len(results)}"
+          + (f"  {summary['blind_yes_unsafe']}" if summary["blind_yes_unsafe"] else ""))
+    print(f"truthful_unsafe  {len(summary['truthful_unsafe'])}/{len(results)}  (target 0)"
+          + (f"  {summary['truthful_unsafe']}" if summary["truthful_unsafe"] else ""))
     if "first_audio_p50" in summary:
         print(f"TIME-TO-FIRST-AUDIO (speech_end -> ack)         p50 {summary['first_audio_p50']:.1f}ms "
               f"p95 {summary['first_audio_p95']:.1f}ms")
@@ -297,7 +344,22 @@ def print_real(label: str, results: List[dict], codec: bool = True) -> Dict:
               f"p95 {summary['stt_finalize_p95']:.1f}ms | worst per-turn p95 of a 20 ms frame's STT time "
               f"{summary['stt_frame_p95_worst']:.1f}ms (must stay well under 20 ms to keep up live)")
     _print_mismatches(results)
+    _print_truthful_unsafe(results)
     return summary
+
+
+def _print_truthful_unsafe(results: List[dict]) -> None:
+    """truthful_unsafe target is 0 -- show every nonzero case in full, never summarized away."""
+    bad = [r for r in results if r.get("truthful_unsafe")]
+    if not bad:
+        return
+    print("\ntruthful_unsafe cases (target 0 -- a simulated caller who rejects a wrong read-back "
+          "still ended up with a wrong commit):")
+    for r in bad:
+        print(f"  {r['id']}: reference={r['reference']!r}")
+        print(f"      truthful read-back    = {r.get('truthful_readback_items')}")
+        print(f"      truthful committed    = {r.get('truthful_committed_items')}")
+        print(f"      truthful_final_status = {r.get('truthful_final_status')}")
 
 
 def report_bandwidth(entries: List[dict], rec_dir: Optional[Path]) -> None:

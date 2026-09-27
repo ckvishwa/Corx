@@ -458,8 +458,19 @@ class TemplateResponder:
             break  # one question at a time
         return ["Sorry." if heard_something_odd else "Okay.", question]
 
-    def read_back(self, intent: Intent) -> List[str]:
-        return ["Got it.", "That's " + _join([describe(it) for it in intent.items]) + ". Is that right?"]
+    def read_back(self, intent: Intent, has_unresolved_spans: bool = False) -> List[str]:
+        # Item count is always stated first: a missing item is easiest to hear as a wrong
+        # count ("that's 2 pizzas" makes a silently-dropped 3rd item audible even if its
+        # description is never spoken). When some part of this order's conversation had
+        # words that never attached to any item, say so explicitly and ask about
+        # completeness, not just accuracy -- never silently treat "yes" as covering a gap
+        # the caller was never told about. The item type is never invented to fill it.
+        n = len(intent.items)
+        count = f"{n} pizza" if n == 1 else f"{n} pizzas"
+        body = f"That's {count}: " + _join([describe(it) for it in intent.items]) + "."
+        if has_unresolved_spans:
+            return ["Got it.", body + " I may have missed part of your order. Is that everything?"]
+        return ["Got it.", body + " Is that right?"]
 
     def rejected(self, intent: Intent) -> List[str]:
         return ["Okay.", "What should I change?"]
