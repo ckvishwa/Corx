@@ -21,10 +21,44 @@ intent.py ("Correction precedence") decide it: an explicit marker ("actually", "
 conflicting size/type/quantity opens a new item instead of being guessed away.
 """
 
+from collections import Counter
 from typing import List, Optional
 
 from intent import (CartAuthorizer, ConfirmationClassifier, Intent, IntentInterpreter,
-                    IntentValidator, OrderSession, ResponseBuilder, Span, TurnResult)
+                    IntentValidator, OrderItem, OrderSession, ResponseBuilder, Span, TurnResult)
+
+
+def _item_key(it: OrderItem):
+    return (it.quantity, it.size, it.item, tuple(it.toppings), tuple(it.excluded_toppings))
+
+
+def _drop_repeats_of_pending(pending_items: List[OrderItem], items: List[OrderItem]) -> List[OrderItem]:
+    """
+    interpret() always starts from a deep copy of pending.items (items[:len(pending_items)])
+    and then either MUTATES those carried-forward items in place (filling a missing size,
+    applying a correction -- the normal case) or APPENDS brand new ones via new_item() when it
+    sees genuinely new content. Only the appended tail can ever contain an accidental repeat:
+    a caller asked to clarify who LITERALLY RESTATES an already-held item produces a new_item()
+    duplicate of it, since the parser has no way to tell "repeat" from "a genuine second
+    identical pizza" apart. Drop tail entries that exactly duplicate a carried-forward item,
+    up to however many pending had of that exact value -- never touch the carried-forward
+    prefix itself, so an in-place mutation (a filled-in field, a correction) is never affected.
+    A caller who really wants a second identical pizza should say "two", which sets quantity
+    on one item rather than producing two separate ones.
+    """
+    if not pending_items:
+        return items
+    n_carried = len(pending_items)
+    carried, new_tail = items[:n_carried], items[n_carried:]
+    carried_counts = Counter(_item_key(it) for it in carried)
+    seen: Counter = Counter()
+    kept_tail = []
+    for it in new_tail:
+        key = _item_key(it)
+        seen[key] += 1
+        if seen[key] > carried_counts[key]:
+            kept_tail.append(it)
+    return carried + kept_tail
 
 
 class OrderTurnHandler:
@@ -58,6 +92,8 @@ class OrderTurnHandler:
             # Anything else is more input (a correction or addition) on top of the held order.
 
         intent = self.interpreter.interpret(transcript, self.pending)
+        if self.pending is not None:
+            intent.items = _drop_repeats_of_pending(self.pending.items, intent.items)
         self.last_intent = intent
         self.unparsed_log.extend(intent.unparsed)
         self.connector_log.extend(intent.connectors)
@@ -68,11 +104,15 @@ class OrderTurnHandler:
         if not validation.ok:
             if {i.kind for i in validation.issues} == {"empty"}:
                 return TurnResult("no_input", self.responder.no_input(), intent)
-            # Hold the parsed items only when a slot is missing (the caller answers just that
-            # slot). If the only problem is unparsed words the caller is asked to repeat the
-            # order, so keeping the items would double them when it is repeated.
-            has_missing = any(i.kind == "missing_field" for i in validation.issues)
-            self.pending = intent if has_missing else None
+            # Hold whatever was parsed, complete or not: a caller who pauses mid-order can
+            # state one COMPLETE item and have the rest lost to a VAD split or trail off into
+            # unparsed noise ("and let medium cheese" -> a complete item, plus unparsed "and
+            # let"). Dropping pending here previously discarded that complete item outright:
+            # the next utterance (a different item, not a repeat) was then scored as a whole
+            # new order instead of a continuation. Repeats of an item already in pending are
+            # deduplicated above, not here, so holding on unparsed-only issues no longer risks
+            # doubling a literal restatement (see _drop_repeats_of_pending).
+            self.pending = intent if intent.items else None
             return TurnResult("clarify", self.responder.clarify(intent, validation), intent)
 
         self.pending = None

@@ -436,7 +436,14 @@ class TemplateResponder:
     def clarify(self, intent: Intent, validation: ValidationResult) -> List[str]:
         # Never repeats unparsed words back to the caller; asks only for the missing slot.
         heard_something_odd = any(i.kind == "unparsed" for i in validation.issues)
-        question = "I didn't catch part of that. Could you say your order again?"
+        # OrderTurnHandler now holds intent.items as pending whenever there's at least one
+        # (see fsm.py) -- so if items are non-empty here, don't invite a full repeat ("say
+        # your order again"): the caller restating what's already held would just be a no-op
+        # (deduplicated) or, worse, read as "that's everything" when it wasn't. Ask what's
+        # missing/additional instead. Only fall back to "say it again" when NOTHING usable was
+        # parsed, since there is nothing held for the caller to build on.
+        question = ("Is there anything else, or is that the whole order?" if intent.items
+                   else "I didn't catch part of that. Could you say your order again?")
         for issue in validation.issues:
             if issue.kind != "missing_field":
                 continue

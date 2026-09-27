@@ -84,14 +84,34 @@ def test_unparsed_words_are_never_spoken_back_for_any_clarification():
 def test_unparsed_words_still_block_commit_even_when_every_slot_is_filled():
     h = build_reference_handler()
     r = h.handle("one large cheese pizza banana")
-    assert r.status == "clarify" and "say your order again" in r.response
+    assert r.status == "clarify" and "anything else" in r.response
     assert committed(h) == [] and h.awaiting is None
 
 
-def test_unparsed_only_clarification_drops_held_items_so_a_repeat_does_not_double_them():
+def test_unparsed_only_clarification_holds_the_complete_item_instead_of_dropping_it():
+    """
+    Was: unparsed-only clarification dropped ALL held items (pending=None), on the theory that
+    the caller would be asked to "say your order again" and a repeat would double them. That
+    lost real order content when the caller's next utterance was a CONTINUATION rather than a
+    repeat (see test_negation_and_reference.py's s2_p09/p37/p38 reproductions). Now: the
+    complete item is held, the caller is asked "anything else" (not told to repeat), and a
+    literal repeat is deduplicated instead of appended twice.
+    """
     h = build_reference_handler()
     h.handle("one large cheese pizza banana")
-    assert h.pending is None
+    assert h.pending is not None
+    assert h.pending.items == [OrderItem(1, "large", "cheese", [])]
+
+    # A genuine continuation (a second, different item) is preserved, not scored as a whole
+    # new order that silently drops the first one.
+    r = h.handle("one small pepperoni")
+    assert r.status == "confirm"
+    assert r.intent.items == [OrderItem(1, "large", "cheese", []), OrderItem(1, "small", "pepperoni", [])]
+
+
+def test_unparsed_only_clarification_then_a_literal_repeat_does_not_double_the_item():
+    h = build_reference_handler()
+    h.handle("one large cheese pizza banana")
     r = h.handle("one large cheese pizza")
     assert r.status == "confirm"
     assert r.intent.items == [OrderItem(1, "large", "cheese", [])]
