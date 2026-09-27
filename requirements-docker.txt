@@ -1,0 +1,16 @@
+# Pinned to exactly what was verified working locally this session (py -m pip freeze),
+# for a reproducible Docker build. requirements.txt (unpinned, floor-only) is unchanged --
+# this file is Docker-specific and does not replace it.
+
+vosk==0.3.45
+piper-tts==1.8.0
+silero-vad==6.2.3
+onnxruntime==1.29.0
+soundfile==0.14.0
+numpy==2.5.3
+
+# Whisper family (Phase 1 STT candidates; not yet added to requirements.txt because that
+# floor-only file predates this evaluation -- see README/session notes before changing it).
+pywhispercpp==1.5.1
+faster-whisper==1.2.1
+ctranslate2==4.8.2

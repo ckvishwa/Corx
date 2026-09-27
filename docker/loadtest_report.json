@@ -1,0 +1,113 @@
+{
+  "results": [
+    {
+      "stream_id": "0",
+      "error": null,
+      "cold_start_s": 3.137,
+      "engine": "whisper-base.en+prompt",
+      "ack_first": true,
+      "turns": 2,
+      "hypothesis": "Large cheese, pizza, with extra onions and pepperoni.",
+      "wer": 0.0,
+      "committed_ok": true,
+      "final_status": "committed",
+      "ttfa_ms": [
+        358.03,
+        0.04
+      ],
+      "ttmr_ms": [
+        9452.76,
+        8297.2
+      ],
+      "total_s": 24.647
+    },
+    {
+      "stream_id": "1",
+      "error": null,
+      "cold_start_s": 3.225,
+      "engine": "whisper-base.en+prompt",
+      "ack_first": true,
+      "turns": 2,
+      "hypothesis": "One large pepperoni and one million jays with extra sauce.",
+      "wer": 0.2,
+      "committed_ok": false,
+      "final_status": "clarify",
+      "ttfa_ms": [
+        803.2
+      ],
+      "ttmr_ms": [
+        10413.38,
+        7900.74
+      ],
+      "total_s": 25.437
+    },
+    {
+      "stream_id": "2",
+      "error": null,
+      "cold_start_s": 3.39,
+      "engine": "whisper-base.en+prompt",
+      "ack_first": true,
+      "turns": 2,
+      "hypothesis": "Can I get two large pepperoni pizzas and one small sausage pizza with mushroom.",
+      "wer": 0.067,
+      "committed_ok": true,
+      "final_status": "committed",
+      "ttfa_ms": [
+        300.54,
+        0.02
+      ],
+      "ttmr_ms": [
+        9497.14,
+        7897.59
+      ],
+      "total_s": 26.069
+    },
+    {
+      "stream_id": "3",
+      "error": null,
+      "cold_start_s": 3.179,
+      "engine": "whisper-base.en+prompt",
+      "ack_first": true,
+      "turns": 3,
+      "hypothesis": "Mmm. Add like a medium supreme pizza.",
+      "wer": 0.333,
+      "committed_ok": true,
+      "final_status": "committed",
+      "ttfa_ms": [
+        1101.98,
+        0.02,
+        0.02
+      ],
+      "ttmr_ms": [
+        9606.61,
+        8898.55,
+        2304.45
+      ],
+      "total_s": 27.906
+    }
+  ],
+  "ttmr_ms_p95": 10413.38,
+  "ttfa_ms_p50": 300.54,
+  "ttfa_ms_p95": 1101.98,
+  "errors": 0,
+  "committed_ok": 3,
+  "engine": "whisper-base.en+prompt",
+  "docker_stats_samples": [
+    "196.04%|750.3MiB / 4GiB",
+    "199.23%|1.17GiB / 4GiB",
+    "195.92%|2.087GiB / 4GiB",
+    "214.21%|2.156GiB / 4GiB",
+    "199.64%|2.257GiB / 4GiB",
+    "197.94%|2.312GiB / 4GiB",
+    "200.38%|2.318GiB / 4GiB",
+    "200.26%|2.354GiB / 4GiB",
+    "199.05%|2.429GiB / 4GiB",
+    "196.48%|2.429GiB / 4GiB",
+    "199.24%|2.429GiB / 4GiB",
+    "199.12%|2.43GiB / 4GiB",
+    "198.33%|2.215GiB / 4GiB",
+    "194.49%|1.006GiB / 4GiB",
+    "93.01%|8.102MiB / 4GiB"
+  ],
+  "ttmr_ms_p50": 8898.55
+}
