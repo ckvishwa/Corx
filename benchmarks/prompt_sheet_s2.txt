@@ -1,0 +1,49 @@
+RECORDING SHEET - speaker s2 - 40 phrases + 1 'yes'
+
+Same microphone/device as speaker 1 if possible. Quiet room, natural speaking pace, do not read
+faster than you would order on the phone. Leave about 1 s of silence before and after each phrase.
+Save each take under the file name shown (any format ffmpeg reads, e.g. m4a, with .m4a appended).
+Then:  python benchmarks/convert_recordings.py --src <folder> --dst benchmarks/utterances_wideband_s2 --only s2_
+
+s2_p01.wav         I'd like a large veggie
+s2_p02.wav         Large sausage pizza with extra olives please
+s2_p03.wav         Can I get a large sausage pizza with mushrooms and a medium pepperoni pizza with pineapple
+s2_p04.wav         Medium cheese pizza
+s2_p05.wav         Can I get medium cheese
+s2_p06.wav         I'd like medium hawaiian with extra mushrooms plus medium cheese with extra ham
+s2_p07.wav         Small supreme with mushrooms, large hawaiian with onions, medium pepperoni with olives please
+s2_p08.wav         Can I get small pepperoni with sauce
+s2_p09.wav         I'd like medium cheese, small pepperoni
+s2_p10.wav         Small pepperoni pizza plus medium veggie pizza please
+s2_p11.wav         I'd like small hawaiian pizza with onions
+s2_p12.wav         One medium cheese pizza plus two small sausage plus three large supreme please
+s2_p13.wav         A sausage pizza, a medium one with extra sauce
+s2_p14.wav         A cheese pizza, a small one please
+s2_p15.wav         I'd like small hawaiian pizza with mushrooms
+s2_p16.wav         I'd like a medium cheese pizza
+s2_p17.wav         A small pepperoni, a medium sausage pizza
+s2_p18.wav         Small pepperoni with sauce plus small cheese with olives, one each please
+s2_p19.wav         Can I get small hawaiian pizza also medium cheese pizza
+s2_p20.wav         Can I get a large veggie with pineapple, a medium supreme pizza with onions
+s2_p21.wav         A small pepperoni pizza please
+s2_p22.wav         Small cheese pizza with onions and ham
+s2_p23.wav         I'd like medium veggie pizza extra mushrooms
+s2_p24.wav         Medium sausage with extra onions
+s2_p25.wav         Small supreme with extra sauce please
+s2_p26.wav         I'd like large sausage pizza with extra sauce
+s2_p27.wav         A small cheese pizza with sauce
+s2_p28.wav         One large cheese no sauce
+s2_p29.wav         Can I get small hawaiian pizza without any cheese
+s2_p30.wav         Can I get small sausage pizza hold the cheese
+s2_p31.wav         I'd like a medium sausage pizza no cheese
+s2_p32.wav         Small cheese with pineapple without sauce please
+s2_p33.wav         Can I get large hawaiian with sauce no pineapple
+s2_p34.wav         One medium sausage also one small veggie
+s2_p35.wav         One medium cheese pizza with extra olives of onions
+s2_p36.wav         One large cheese pizza with extra ham of sauce
+s2_p37.wav         I want a veggie pizza, a small one extra onions and a sausage pizza, a small one extra ham and a cheese pizza uh, a medium one extra mushrooms please thanks
+s2_p38.wav         Could I have a pepperoni pizza, a small one extra pineapple plus a you know veggie pizza, a large one extra sauce plus a cheese pizza you know, a medium one extra sauce thanks
+s2_p39.wav         I want small pepperoni um pizza with extra sauce without any cheese plus large hawaiian pizza with extra onions without any pineapple plus small supreme pizza with extra onions without any pepperoni
+s2_p40.wav         I'll have a couple of medium supreme pizzas with extra ham no pepperoni and a couple of medium sausage with extra mushrooms uh no cheese thank you
+
+s2_yes.wav         Yes.

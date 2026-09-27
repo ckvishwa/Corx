@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.pyc
+*.jsonl
+corx.zip
+test_call*.wav
+recordings/
+benchmarks/utterances/
+benchmarks/utterances_wideband/
+benchmarks/utterances_wideband_s2/
+benchmarks/text_variations/
+benchmarks/*.json
+models/vosk-model-small-en-us-0.15/
+models/vosk-model-small-en-us-0.15.zip
+models/whisper/
+vosk-model-small-en-us-0.15/
+vosk-model-small-en-us-0.15.zip

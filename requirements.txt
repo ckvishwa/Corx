@@ -1,0 +1,13 @@
+# Streaming STT (CPU-native, genuinely incremental)
+vosk>=0.3.45
+
+# Streaming TTS (CPU-native, already your production choice)
+piper-tts>=1.2.0
+
+# VAD — silero-vad ships as a small ONNX model, no torch dependency required
+silero-vad>=5.1
+onnxruntime>=1.18.0
+
+# Audio I/O for local testing against WAV files / a microphone
+soundfile>=0.12.1
+numpy>=1.26.0
