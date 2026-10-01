@@ -134,3 +134,47 @@ def test_bridge_size_correction_updates_the_open_line_not_a_new_pizza():
     sess = call.chat.session
     assert len(sess.order.lines) == 1
     assert sess.order.lines[0].size == "MEDIUM"
+
+
+# --- step 3a (T-076, 2026-09-29): real-menu Whisper prompt -----------------
+
+def test_menu_whisper_prompt_includes_previously_missing_real_call_vocabulary():
+    """orchestrator.WHISPER_MENU_PROMPT (the old static default) has no
+    wings, no drinks, no quantity phrasing -- exactly the vocabulary a real
+    live call had Whisper mangle ("6 base wings", "gok"/"cook" for coke).
+    build_menu_whisper_prompt() must cover it, sourced from lakewood.menu
+    (the real, current menu), not a hand-copied snapshot."""
+    prompt = vb.build_menu_whisper_prompt()
+    for phrase in (
+        "six-piece wings", "twelve-piece wings", "two-liter coke",
+        "pickup", "pick up", "carry out", "delivery", "yes", "no",
+        "that's all",
+    ):
+        assert phrase in prompt
+    # Real current menu vocabulary, not the old static prompt's six names.
+    assert "Pepperoni" in prompt
+    assert "Mushrooms" in prompt
+
+
+def test_menu_whisper_prompt_stays_well_under_the_context_token_budget():
+    """faster-whisper only attends to roughly the last 224 tokens of
+    initial_prompt -- a real budget, not a style preference. A rough
+    words-as-proxy-for-tokens check (English averages under 1.5 tokens per
+    word) with a generous margin."""
+    prompt = vb.build_menu_whisper_prompt()
+    assert len(prompt.split()) < 150
+
+
+def test_bridge_passes_the_real_menu_prompt_to_build_stt():
+    """CorxLakewoodBridge must hand orchestrator.build_stt the REAL menu
+    prompt, not fall back to its generic default -- the actual fix, not
+    just the existence of build_menu_whisper_prompt() in isolation."""
+    with patch("integration.voice_bridge.StreamingVAD", return_value="fake-vad"), \
+         patch("integration.voice_bridge.orchestrator.build_stt",
+               return_value="fake-stt") as build_stt, \
+         patch("integration.voice_bridge.StreamingTTS", return_value="fake-tts"):
+        vb.CorxLakewoodBridge()
+
+    _, kwargs = build_stt.call_args
+    assert kwargs["prompt"] == vb.build_menu_whisper_prompt()
+    assert "six-piece wings" in kwargs["prompt"]

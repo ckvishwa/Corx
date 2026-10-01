@@ -43,6 +43,51 @@ FRAME_MS = 20
 FRAME_BYTES = int(SAMPLE_RATE * FRAME_MS / 1000) * 2  # 16-bit mono
 DEFAULT_PREROLL_MS = 300
 
+# 2026-09-29, step 3a (real live call): `orchestrator.WHISPER_MENU_PROMPT`
+# is a small hand-written, STALE string — six generic pizza names, no
+# wings, no drinks, no quantity phrasing — that predates this store's
+# real menu and was never regenerated from it. The actual failed call had
+# Whisper mangle exactly the vocabulary that prompt is missing ("6 base
+# wings", "gok"/"cook" for coke). `orchestrator.py` deliberately never
+# imports Lakewood (see its own module docstring), so the real-menu
+# prompt has to be built HERE, the one file that already crosses that
+# boundary, and passed in as an override rather than changing the
+# orchestrator's own Lakewood-agnostic default.
+
+
+def build_menu_whisper_prompt() -> str:
+    """A faster-whisper `initial_prompt` biasing decode toward this
+    store's REAL current vocabulary (`lakewood.menu`, not a hand-copied
+    snapshot) — sizes, non-pizza items in natural spoken form, toppings,
+    and the specific quantity/unit phrasings that actually got mangled in
+    the real call this task fixed ('six-piece wings', 'twelve-piece
+    wings', 'two-liter coke'). Kept to a few dozen words — faster-whisper
+    only attends to roughly the last 224 tokens of `initial_prompt`, so a
+    long prompt would silently lose exactly the words placed first."""
+    from lakewood import menu as m
+
+    # SIZES.keys() are SKU codes ("XLARGE") -- .title() alone would give
+    # "Xlarge", not a real spoken phrase; a small display map for the two
+    # that need one.
+    size_spoken = {"XLARGE": "Extra Large", "SICILIAN": "Sicilian"}
+    sizes = ", ".join(size_spoken.get(s, s.title()) for s in sorted(m.SIZES))
+    toppings = ", ".join(t.title() for t in sorted(m.REGULAR_TOPPINGS | m.PREMIUM_TOPPINGS))
+    # Natural spoken forms for the non-pizza SKUs a customer would
+    # actually say, not the raw menu.json keys ("6PC WINGS" -> "six-piece
+    # wings") — this list is exactly what real STT garbled in the live
+    # call this task is fixing.
+    items = ("six-piece wings, twelve-piece wings, two-liter coke, "
+             "two-liter pepsi, two-liter sprite, can of soda, "
+             "garden salad, calzone, stromboli, grinder, wrap, "
+             "chicken dinner, cheeseburger, cheesecake")
+    dialogue = "pickup, pick up, carry out, delivery, yes, no, that's all"
+    return (f"Pizza order for a pizzeria. Sizes: {sizes}. "
+            f"Toppings: {toppings}. Other items: {items}. "
+            f"Order dialogue: {dialogue}.")
+
+
+DEFAULT_WHISPER_PROMPT_BUILDER = build_menu_whisper_prompt
+
 # Assistant voice: Corx's own chosen Piper voice (same one orchestrator.py's
 # --stt harness uses), not Lakewood's lessac voice — "speak result.reply
 # through Corx TTS" per the integration spec.
@@ -153,7 +198,8 @@ class CorxLakewoodBridge:
         models_dir = Path(models_dir) if models_dir else DEFAULT_MODELS_DIR
         tts_voice_path = Path(tts_voice_path) if tts_voice_path else DEFAULT_TTS_VOICE
         self.vad = StreamingVAD()
-        self.stt = orchestrator.build_stt(stt_engine, models_dir)
+        self.stt = orchestrator.build_stt(stt_engine, models_dir,
+                                          prompt=build_menu_whisper_prompt())
         self.tts = StreamingTTS(voice_path=str(tts_voice_path))
         from lakewood.chat import make_interpreter
         self.interpreter = make_interpreter()
