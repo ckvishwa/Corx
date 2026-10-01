@@ -19,11 +19,14 @@ per-segment signals natively (no extract_probability flag needed):
 An extra guard not in stt_whisper.py: min_avg_logprob, since faster-whisper exposes
 avg_logprob (a real per-segment confidence signal) directly per segment.
 """
+import logging
 from typing import Dict, List, Optional, Set, Tuple
 
 import numpy as np
 
 from stt_whisper import BLOCKLIST, _normalize
+
+log = logging.getLogger(__name__)
 
 SAMPLE_RATE = 16000
 MIN_AUDIO_MS = 200          # below this, whisper hallucinates more than it transcribes
@@ -53,6 +56,14 @@ class FasterWhisperSTT:
         self._min_avg_logprob = min_avg_logprob
         self._blocklist = blocklist if blocklist is not None else BLOCKLIST
         self._buf = bytearray()
+        # Per-segment confidence from the most recent _decode() call (text,
+        # no_speech_prob, avg_logprob, kept) -- same signal already logged
+        # at log.info below, just also kept as structured state so a durable
+        # caller (voice_bridge's call-log writer) can read it without
+        # scraping logs. Overwritten on the next decode, not cleared by
+        # reset() -- a caller reads it immediately after force_final()
+        # returns, before any next turn's decode can overwrite it.
+        self.last_segments: List[Dict] = []
 
     def accept_frame(self, frame_bytes: bytes) -> Tuple[Optional[str], Optional[str]]:
         """Buffer only. Whisper is batch, so nothing is decoded (or returned) until force_final()."""
@@ -60,6 +71,7 @@ class FasterWhisperSTT:
         return None, None
 
     def _decode(self, pcm: bytes) -> str:
+        self.last_segments = []
         duration_ms = len(pcm) / 2 / SAMPLE_RATE * 1000
         if duration_ms < self._min_audio_ms:
             return ""
@@ -70,6 +82,23 @@ class FasterWhisperSTT:
         segs, _info = self._model.transcribe(x, **params)
         kept: List[str] = []
         for s in segs:
+            # Step 3b, 2026-09-29 (real live call diagnosis): logged
+            # BEFORE any filter drops it, so a rejected segment is still
+            # visible for review, not silently gone. This IS the
+            # confidence floor: a segment whose no_speech_prob/avg_logprob
+            # misses either bar is treated as silence, never spoken text,
+            # by simply not going into `kept` — the turn-level result is
+            # "" (nothing said), same as no speech at all, not a low-
+            # confidence guess passed downstream.
+            segment_kept = (s.no_speech_prob <= self._no_speech_threshold
+                            and s.avg_logprob >= self._min_avg_logprob)
+            log.info("stt_segment text=%r no_speech_prob=%.3f avg_logprob=%.3f "
+                     "kept=%s", s.text.strip(), s.no_speech_prob, s.avg_logprob,
+                     segment_kept)
+            self.last_segments.append({
+                "text": s.text.strip(), "no_speech_prob": round(s.no_speech_prob, 4),
+                "avg_logprob": round(s.avg_logprob, 4), "kept": segment_kept,
+            })
             if s.no_speech_prob > self._no_speech_threshold:
                 continue
             if s.avg_logprob < self._min_avg_logprob:
