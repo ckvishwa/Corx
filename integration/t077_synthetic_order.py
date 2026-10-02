@@ -27,7 +27,7 @@ SCRIPT = [
 EXPECTED_CART = [
     ["LARGE CHEESE PIZZA"],
     ["LARGE CHEESE PIZZA", "6PC WINGS"],
-    ["LARGE CHEESE PIZZA", "6PC WINGS", "2LITER"],
+    ["LARGE CHEESE PIZZA", "6PC WINGS", "COKE 2 LITERS"],
 ]
 OUT = Path(__file__).resolve().parent.parent / "recordings" / "t077_synthetic"
 
@@ -94,7 +94,7 @@ def main() -> None:
         n, expected, actual = first_wrong_turn
         print(f"BROKE at turn {n}: expected cart {expected}, got {actual}")
         raise SystemExit(1)
-    if sess.state != "CONFIRMED" or [item.name for item in sess.order.lines[1:]] != ["6PC WINGS", "2LITER"]:
+    if sess.state != "CONFIRMED" or [item.name for item in sess.order.lines[1:]] != ["6PC WINGS", "COKE 2 LITERS"]:
         print("BROKE: final state or cart differs from the three-item confirmed order")
         raise SystemExit(1)
 
