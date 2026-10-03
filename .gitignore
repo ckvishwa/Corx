@@ -18,3 +18,4 @@ vosk-model-small-en-us-0.15/
 vosk-model-small-en-us-0.15.zip
 models/en_US-amy-medium.onnx
 models/en_US-amy-medium.onnx.json
+!models/en_US-amy-medium.onnx
